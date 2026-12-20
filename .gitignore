@@ -57,3 +57,7 @@ cli/*
 cli/decky
 
 .direnv/
+# Local config with secrets (the real key lives in ~/homebrew/settings/<plugin>/cfg.json)
+cfg.json
+*.cfg.json
+.env.*

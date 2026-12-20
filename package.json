@@ -1,7 +1,7 @@
 {
-  "name": "decky-plugin-template",
+  "name": "decky-pista",
   "version": "0.0.1",
-  "description": "A template to quickly create decky plugins from scratch, based on TypeScript and webpack",
+  "description": "Decky plugin: ask Claude for hints about the game you are stuck in",
   "type": "module",
   "scripts": {
     "build": "rollup -c",

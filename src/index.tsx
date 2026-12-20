@@ -1,115 +1,226 @@
 import {
   ButtonItem,
+  Focusable,
   PanelSection,
   PanelSectionRow,
-  Navigation,
-  staticClasses
+  Router,
+  SliderField,
+  TextField,
+  staticClasses,
 } from "@decky/ui";
-import {
-  addEventListener,
-  removeEventListener,
-  callable,
-  definePlugin,
-  toaster,
-  // routerHook
-} from "@decky/api"
-import { useState } from "react";
-import { FaShip } from "react-icons/fa";
+import { callable, definePlugin } from "@decky/api";
+import { useEffect, useState } from "react";
+import { FaLightbulb } from "react-icons/fa";
 
-// import logo from "../assets/logo.png";
+type AskResult = { ok: boolean; text: string };
 
-// This function calls the python function "add", which takes in two numbers and returns their sum (as a number)
-// Note the type annotations:
-//  the first one: [first: number, second: number] is for the arguments
-//  the second one: number is for the return value
-const add = callable<[first: number, second: number], number>("add");
+const hasKey = callable<[], boolean>("has_key");
+const setKey = callable<[key: string], boolean>("set_key");
+const keyHint = callable<[], string>("key_hint");
+const ask = callable<[game: string, question: string, mode: Mode], AskResult>("ask");
+const getMode = callable<[], Mode>("get_mode");
+const setModeBackend = callable<[mode: Mode], boolean>("set_mode");
 
-// This function calls the python function "start_timer", which takes in no arguments and returns nothing.
-// It starts a (python) timer which eventually emits the event 'timer_event'
-const startTimer = callable<[], void>("start_timer");
+// Order matters: the slider index maps to this list (easy -> hard, like a difficulty pick).
+const MODES = [
+  { id: "speedrun", label: "⚡ Speedrun", hint: "Haiku · quick, simple hints", busy: "Speedrunning…" },
+  { id: "strategist", label: "🧠 Strategist", hint: "Sonnet · deeper reasoning, slower", busy: "Plotting a strategy…" },
+] as const;
+type Mode = (typeof MODES)[number]["id"];
 
-function Content() {
-  const [result, setResult] = useState<number | undefined>();
+const currentGame = () => Router.MainRunningApp?.display_name ?? "";
 
-  const onClick = async () => {
-    const result = await add(Math.random(), Math.random());
-    setResult(result);
+function KeySection() {
+  const [stored, setStored] = useState<boolean | null>(null);
+  const [hint, setHint] = useState("");
+  const [editing, setEditing] = useState(false);
+  const [input, setInput] = useState("");
+  const [saving, setSaving] = useState(false);
+
+  const refresh = async () => {
+    const has = await hasKey();
+    setStored(has);
+    setHint(has ? await keyHint() : "");
   };
+
+  useEffect(() => {
+    refresh();
+  }, []);
+
+  const save = async () => {
+    setSaving(true);
+    try {
+      if (await setKey(input)) {
+        setInput("");
+        setEditing(false);
+        await refresh();
+      }
+    } finally {
+      setSaving(false);
+    }
+  };
+
+  if (stored === null) {
+    return (
+      <PanelSection title="API key">
+        <PanelSectionRow>Loading…</PanelSectionRow>
+      </PanelSection>
+    );
+  }
+
+  if (stored && !editing) {
+    return (
+      <PanelSection title="API key">
+        <PanelSectionRow>
+          <ButtonItem layout="below" label={`••••${hint}`} onClick={() => setEditing(true)}>
+            Edit
+          </ButtonItem>
+        </PanelSectionRow>
+      </PanelSection>
+    );
+  }
 
   return (
-    <PanelSection title="Panel Section">
+    <PanelSection title="API key">
       <PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          onClick={onClick}
-        >
-          {result ?? "Add two numbers via Python"}
-        </ButtonItem>
+        <TextField
+          label="Anthropic API key"
+          bIsPassword
+          value={input}
+          onChange={(e) => setInput(e.target.value)}
+        />
       </PanelSectionRow>
       <PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          onClick={() => startTimer()}
-        >
-          {"Start Python timer"}
+        <ButtonItem layout="below" disabled={saving || !input.trim()} onClick={save}>
+          {saving ? "Saving…" : "Save"}
         </ButtonItem>
       </PanelSectionRow>
-
-      {/* <PanelSectionRow>
-        <div style={{ display: "flex", justifyContent: "center" }}>
-          <img src={logo} />
-        </div>
-      </PanelSectionRow> */}
-
-      {/*<PanelSectionRow>
-        <ButtonItem
-          layout="below"
-          onClick={() => {
-            Navigation.Navigate("/decky-plugin-test");
-            Navigation.CloseSideMenus();
-          }}
-        >
-          Router
-        </ButtonItem>
-      </PanelSectionRow>*/}
+      {stored && (
+        <PanelSectionRow>
+          <ButtonItem
+            layout="below"
+            onClick={() => {
+              setInput("");
+              setEditing(false);
+            }}
+          >
+            Cancel
+          </ButtonItem>
+        </PanelSectionRow>
+      )}
     </PanelSection>
   );
-};
+}
 
-export default definePlugin(() => {
-  console.log("Template plugin initializing, this is called once on frontend startup")
+function AskSection() {
+  const [game, setGame] = useState(currentGame);
+  const [question, setQuestion] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [answer, setAnswer] = useState<AskResult | null>(null);
+  const [modeIdx, setModeIdx] = useState(0);
+  const mode = MODES[modeIdx];
 
-  // serverApi.routerHook.addRoute("/decky-plugin-test", DeckyPluginRouterTest, {
-  //   exact: true,
-  // });
+  // The component mounts when the panel opens: refresh the game in case it changed,
+  // and restore the last mode the player picked.
+  useEffect(() => {
+    setGame(currentGame());
+    getMode().then((m) => setModeIdx(Math.max(0, MODES.findIndex((x) => x.id === m))));
+  }, []);
 
-  // Add an event listener to the "timer_event" event from the backend
-  const listener = addEventListener<[
-    test1: string,
-    test2: boolean,
-    test3: number
-  ]>("timer_event", (test1, test2, test3) => {
-    console.log("Template got timer_event with:", test1, test2, test3)
-    toaster.toast({
-      title: "template got timer_event",
-      body: `${test1}, ${test2}, ${test3}`
-    });
-  });
-
-  return {
-    // The name shown in various decky menus
-    name: "Test Plugin",
-    // The element displayed at the top of your plugin's menu
-    titleView: <>"Decky Example Plugin"</>,
-    // The content of your plugin's menu
-    content: <Content />,
-    // The icon displayed in the plugin list
-    icon: <FaShip />,
-    // The function triggered when your plugin unloads
-    onDismount() {
-      console.log("Unloading")
-      removeEventListener("timer_event", listener);
-      // serverApi.routerHook.removeRoute("/decky-plugin-test");
-    },
+  const onModeChange = (i: number) => {
+    setModeIdx(i);
+    setModeBackend(MODES[i].id);
   };
-});
+
+  const onAsk = async () => {
+    const g = currentGame();
+    setGame(g);
+    setLoading(true);
+    setAnswer(null);
+    try {
+      setAnswer(await ask(g, question, mode.id));
+    } catch (e) {
+      setAnswer({ ok: false, text: `Error calling the backend: ${e}` });
+    } finally {
+      setLoading(false);
+    }
+  };
+
+  // One focusable block per paragraph, so the D-pad steps through the answer
+  // and the Quick Access Menu scrolls to the focused paragraph.
+  const paragraphs = answer ? answer.text.split(/\n\s*\n/).filter((p) => p.trim()) : [];
+
+  return (
+    <PanelSection title="Ask">
+      <PanelSectionRow>
+        <div style={{ fontSize: "12px", opacity: 0.8 }}>
+          Game: <b>{game || "no game running"}</b>
+        </div>
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <SliderField
+          label="Mode"
+          description={mode.hint}
+          value={modeIdx}
+          min={0}
+          max={MODES.length - 1}
+          step={1}
+          notchCount={MODES.length}
+          notchLabels={MODES.map((m, i) => ({ notchIndex: i, label: m.label, value: i }))}
+          notchTicksVisible
+          disabled={loading}
+          onChange={onModeChange}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <TextField
+          label="What are you stuck on?"
+          value={question}
+          onChange={(e) => setQuestion(e.target.value)}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ButtonItem layout="below" disabled={loading || !question.trim()} onClick={onAsk}>
+          {loading ? mode.busy : "Ask"}
+        </ButtonItem>
+      </PanelSectionRow>
+      {answer && (
+        <PanelSectionRow>
+          <Focusable flow-children="down" style={{ display: "flex", flexDirection: "column", gap: "8px" }}>
+            {paragraphs.map((p, i) => (
+              <Focusable
+                key={i}
+                onActivate={() => {}}
+                style={{
+                  whiteSpace: "pre-wrap",
+                  fontSize: "13px",
+                  lineHeight: 1.4,
+                  color: answer.ok ? undefined : "#ff8080",
+                  padding: "2px 4px",
+                }}
+              >
+                {p}
+              </Focusable>
+            ))}
+          </Focusable>
+        </PanelSectionRow>
+      )}
+    </PanelSection>
+  );
+}
+
+function Content() {
+  return (
+    <>
+      <KeySection />
+      <AskSection />
+    </>
+  );
+}
+
+export default definePlugin(() => ({
+  name: "Pista",
+  titleView: <div className={staticClasses.Title}>Pista</div>,
+  content: <Content />,
+  icon: <FaLightbulb />,
+}));
