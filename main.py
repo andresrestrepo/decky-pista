@@ -48,19 +48,12 @@ SCREENSHOT_GLOB = ".local/share/Steam/userdata/*/760/remote/*/screenshots/*"
 IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
 MAX_IMAGE_BYTES = 5 * 1024 * 1024  # per-image API limit
 
-# Steam language codes that are not plain language names.
-STEAM_LANGUAGES = {
-    "latam": "Latin American Spanish",
-    "spanish": "Spanish",
-    "brazilian": "Brazilian Portuguese",
-    "schinese": "Simplified Chinese",
-    "tchinese": "Traditional Chinese",
-    "koreana": "Korean",
-}
-
 SYSTEM_PROMPT = (
     "You help a player who is stuck in '{game}'. "
-    "{language_rule}, and keep it brief. "
+    "Answer in the same language the player writes in, and keep it brief. "
+    "This is a single question with no follow-up: the player cannot reply, so never ask "
+    "them to clarify. If something is ambiguous, make your best guess from the game and "
+    "any screenshot, say in a few words what you are assuming, and answer. "
     "{screenshot_rule}"
     "You can search the web. Search when the answer depends on specifics of this game "
     "(locations, items, bosses, quests, puzzles) that you are not sure about, and prefer "
@@ -74,10 +67,11 @@ SYSTEM_PROMPT = (
 STYLE_SPOILER_FREE = (
     "Spoiler-free mode is on: act as a guide, not a walkthrough. "
     "Help the player find the answer on their own instead of handing it over: "
-    "give a nudge, the next small step, what to pay attention to, or a leading question. "
+    "give a nudge, the next small step, what to pay attention to, or a leading question for them to think about. "
     "Do not reveal the full solution, exact item locations, puzzle answers or complete boss "
     "strategies, and do not mention story events, characters or areas the player has not "
-    "brought up, even if your search results contain them. If they ask outright for the "
+    "brought up (anything visible in their screenshot counts as brought up), even if your "
+    "search results contain them. If they ask outright for the "
     "full solution, give one more hint and remind them they can turn off 'Avoid spoilers' to get it."
 )
 STYLE_DIRECT = "Give the direct solution as concrete numbered steps."
@@ -86,11 +80,12 @@ SCREENSHOT_RULE = (
     "The player attached a screenshot of what they see right now: use it to work out which "
     "boss, area, item or situation they mean before answering. "
 )
-
-
-def steam_language_name(code: str) -> str:
-    code = (code or "").strip().lower()
-    return STEAM_LANGUAGES.get(code, code.capitalize())
+# A quick question mentions "my screenshot", but the player turned screenshots off or has none.
+MISSING_SCREENSHOT_RULE = (
+    "The question mentions a screenshot, but none is attached: answer from what you know about "
+    "the game as best you can, and add one short line saying that a screenshot (STEAM + R1) "
+    "would give a more precise answer. "
+)
 
 
 def find_latest_screenshot(home: str, max_age_s: int = SCREENSHOT_MAX_AGE_S):
@@ -205,11 +200,11 @@ def call_anthropic(
     mode: str = DEFAULT_MODE,
     avoid_spoilers: bool = True,
     image_path: str | None = None,
-    preset_language: str | None = None,
+    preset: bool = False,
 ) -> dict:
     """Blocking HTTP call. Returns {"ok": bool, "text": str, "searches": int}.
-    image_path: screenshot to attach. preset_language: set when the question is one of the
-    app's English quick questions, so the answer comes back in the player's Steam language.
+    image_path: screenshot to attach. preset: the question is one of the app's quick
+    questions (they refer to "my screenshot").
     Does not depend on `decky`, so scripts/test_api.py can exercise it directly."""
     if not api_key:
         return {"ok": False, "text": "No API key saved. Add one in the API key section below.", "searches": 0}
@@ -223,13 +218,6 @@ def call_anthropic(
             content.insert(0, _image_block(image_path))  # image first, then the question
         except (ApiError, OSError) as e:
             return {"ok": False, "text": f"Could not read the screenshot: {e}", "searches": 0}
-    if preset_language:
-        language_rule = (
-            "The question is a quick preset the app wrote in English: answer in the player's "
-            f"Steam language, {steam_language_name(preset_language)}"
-        )
-    else:
-        language_rule = "Answer in the same language the player writes in"
     messages = [{"role": "user", "content": content}]
     payload = {
         "model": cfg["model"],
@@ -237,8 +225,11 @@ def call_anthropic(
         "output_config": {"effort": cfg["effort"]},
         "system": SYSTEM_PROMPT.format(
             game=game or "an unknown game",
-            language_rule=language_rule,
-            screenshot_rule=SCREENSHOT_RULE if image_path else "",
+            screenshot_rule=(
+                SCREENSHOT_RULE
+                if image_path
+                else MISSING_SCREENSHOT_RULE if preset else ""
+            ),
             style=STYLE_SPOILER_FREE if avoid_spoilers else STYLE_DIRECT,
         ),
         "tools": [WEB_SEARCH_TOOL],
@@ -372,17 +363,17 @@ class Plugin:
         return {"found": path is not None, "age_s": age or 0}
 
     async def ask(self, game: str, question: str, options: dict) -> dict:
-        """options: mode, avoid_spoilers, use_screenshot, preset (bool), language (Steam code)."""
+        """options: mode, avoid_spoilers, use_screenshot, preset (bool)."""
         options = options or {}
         mode = options.get("mode", DEFAULT_MODE)
         avoid_spoilers = bool(options.get("avoid_spoilers", True))
         image_path = None
         if options.get("use_screenshot"):
             image_path, _ = await asyncio.to_thread(find_latest_screenshot, decky.DECKY_USER_HOME)
-        preset_language = (options.get("language") or "english") if options.get("preset") else None
+        preset = bool(options.get("preset"))
         decky.logger.info(
             f"Question about '{game}' in {mode} mode, avoid_spoilers={avoid_spoilers}, "
-            f"screenshot={image_path is not None}, preset={preset_language is not None} "
+            f"screenshot={image_path is not None}, preset={preset} "
             f"({len(question or '')} chars)"
         )
         result = await asyncio.to_thread(
@@ -393,7 +384,7 @@ class Plugin:
             mode,
             avoid_spoilers,
             image_path,
-            preset_language,
+            preset,
         )
         if result["ok"]:
             decky.logger.info(f"Answer received ({result['searches']} web searches)")

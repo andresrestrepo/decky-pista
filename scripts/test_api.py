@@ -4,7 +4,7 @@
 Usage:
     ANTHROPIC_API_KEY=sk-ant-... python3 scripts/test_api.py ["Game"] ["Question"]
         [--mode speedrun|strategist] [--no-avoid-spoilers]
-        [--image PATH | --latest-screenshot] [--preset-language latam]
+        [--image PATH | --latest-screenshot] [--preset]
 """
 import argparse
 import logging
@@ -35,8 +35,7 @@ img.add_argument(
     help="attach the newest Steam screenshot from the last 10 minutes, like the plugin does",
 )
 parser.add_argument(
-    "--preset-language",
-    help="treat the question as an English quick preset and answer in this Steam language",
+    "--preset", action="store_true", help="treat the question as one of the app's quick questions"
 )
 args = parser.parse_args()
 key = os.environ.get("ANTHROPIC_API_KEY", "")
@@ -54,7 +53,7 @@ print(f"Mode: {args.mode} ({main.MODES[args.mode]['model']}) | Avoid spoilers: {
 print(f"Game: {args.game}")
 print(f"Question: {args.question}\n")
 result = main.call_anthropic(
-    key, args.game, args.question, args.mode, args.avoid_spoilers, image, args.preset_language
+    key, args.game, args.question, args.mode, args.avoid_spoilers, image, args.preset
 )
 print(("OK" if result["ok"] else "ERROR") + f" ({result['searches']} web searches):\n" + result["text"])
 sys.exit(0 if result["ok"] else 1)

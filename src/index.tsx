@@ -19,7 +19,6 @@ type AskOptions = {
   avoid_spoilers: boolean;
   use_screenshot: boolean;
   preset: boolean;
-  language: string;
 };
 type ScreenshotStatus = { found: boolean; age_s: number };
 
@@ -42,13 +41,22 @@ const MODES = [
 ] as const;
 type Mode = (typeof MODES)[number]["id"];
 
-// One-tap questions. They are sent in English; the backend asks the model to answer
-// in the player's Steam language.
+// One-tap questions. They are in English, so the answer comes back in English.
+// `label` is the button; `text` is what the model gets, spelled out so it never has to
+// guess what "this" means.
 const QUICK_QUESTIONS = [
-  { label: "⚔️ How do I beat this boss?", text: "How do I beat this boss?" },
-  { label: "🗺️ How do I get past this area?", text: "How do I get past this area?" },
-  { label: "🧭 What should I do next?", text: "What should I do next?" },
-  { label: "🔍 What am I looking at?", text: "What is this, and how is it useful to me right now?" },
+  {
+    label: "⚔️ How do I beat this boss?",
+    text: "I'm fighting the boss or enemy in my screenshot. How do I beat it?",
+  },
+  {
+    label: "🗺️ How do I get past this area?",
+    text: "I'm stuck in the area in my screenshot. How do I get past it, or where should I go?",
+  },
+  {
+    label: "🧭 What should I do next?",
+    text: "Based on where I am in my screenshot, what should I do next?",
+  },
 ];
 
 const SCREENSHOT_POLL_MS = 5000;
@@ -139,6 +147,41 @@ function KeySection() {
   );
 }
 
+// Chat-style "typing" bubble shown while waiting: the answer arrives all at once
+// (no streaming), so this is the only sign that something is happening.
+const TYPING_CSS = `
+@keyframes pista-dot {
+  0%, 60%, 100% { transform: translateY(0); opacity: 0.35; }
+  30% { transform: translateY(-5px); opacity: 1; }
+}
+.pista-typing {
+  display: inline-flex; align-items: center; gap: 10px;
+  padding: 10px 14px; border-radius: 16px 16px 16px 4px;
+  background: rgba(255, 255, 255, 0.08);
+}
+.pista-dots { display: inline-flex; gap: 5px; }
+.pista-dots span {
+  width: 8px; height: 8px; border-radius: 50%; background: currentColor;
+  animation: pista-dot 1.2s infinite ease-in-out;
+}
+.pista-dots span:nth-child(2) { animation-delay: 0.15s; }
+.pista-dots span:nth-child(3) { animation-delay: 0.3s; }
+`;
+
+function TypingIndicator({ label }: { label: string }) {
+  return (
+    <div className="pista-typing" role="status" aria-label={label}>
+      <style>{TYPING_CSS}</style>
+      <div className="pista-dots">
+        <span />
+        <span />
+        <span />
+      </div>
+      <span style={{ fontSize: "13px", opacity: 0.85 }}>{label}</span>
+    </div>
+  );
+}
+
 type Settings = { modeIdx: number; avoidSpoilers: boolean };
 
 function AskSection({ settings }: { settings: Settings }) {
@@ -151,16 +194,12 @@ function AskSection({ settings }: { settings: Settings }) {
   // The player's choice; it only applies when a recent screenshot exists.
   const [useShot, setUseShot] = useState(true);
   const attachShot = shot.found && useShot;
-  const [language, setLanguage] = useState("english");
 
   // The component mounts when the panel opens: refresh the game in case it changed,
   // and keep checking for a fresh Steam + R1 screenshot while the panel is open.
   useEffect(() => {
     setGame(currentGame());
     getUseScreenshot().then(setUseShot).catch(() => {});
-    SteamClient.Settings.GetCurrentLanguage()
-      .then((l) => l && setLanguage(l))
-      .catch(() => {});
     const poll = () => screenshotStatus().then(setShot).catch(() => {});
     poll();
     const id = setInterval(poll, SCREENSHOT_POLL_MS);
@@ -179,7 +218,6 @@ function AskSection({ settings }: { settings: Settings }) {
           avoid_spoilers: settings.avoidSpoilers,
           use_screenshot: attachShot,
           preset,
-          language,
         }),
       );
     } catch (e) {
@@ -194,10 +232,20 @@ function AskSection({ settings }: { settings: Settings }) {
   const paragraphs = answer ? answer.text.split(/\n\s*\n/).filter((p) => p.trim()) : [];
 
   return (
-    <PanelSection title="Ask">
+    <PanelSection>
       <PanelSectionRow>
-        <div style={{ fontSize: "12px", opacity: 0.8, lineHeight: 1.5 }}>
-          Game: <b>{game || "no game running"}</b>
+        {/* The game is the first thing the player sees: big and bold, or muted if none. */}
+        <div
+          style={{
+            fontSize: game ? "20px" : "15px",
+            fontWeight: game ? 700 : 400,
+            opacity: game ? 1 : 0.6,
+            lineHeight: 1.25,
+            padding: "4px 0 6px",
+            wordBreak: "break-word",
+          }}
+        >
+          {game || "No game running"}
         </div>
       </PanelSectionRow>
       <PanelSectionRow>
@@ -237,7 +285,7 @@ function AskSection({ settings }: { settings: Settings }) {
       </PanelSectionRow>
       {loading && (
         <PanelSectionRow>
-          <div style={{ fontSize: "12px", opacity: 0.8 }}>{mode.busy}</div>
+          <TypingIndicator label={mode.busy} />
         </PanelSectionRow>
       )}
       {answer && (
@@ -310,24 +358,30 @@ function SettingsSection({
   );
 }
 
+const DEFAULT_SETTINGS: Settings = { modeIdx: 0, avoidSpoilers: true };
+
 function Content() {
-  const [settings, setSettings] = useState<Settings>({ modeIdx: 0, avoidSpoilers: true });
+  // null until the saved settings load: Steam's SliderField doesn't follow a `value` that
+  // changes right after it mounts, so the Settings section waits for the real values.
+  const [settings, setSettings] = useState<Settings | null>(null);
 
   // Restore the last mode and spoiler setting the player picked.
   useEffect(() => {
-    Promise.all([getMode(), getAvoidSpoilers()]).then(([m, spoilers]) =>
-      setSettings({
-        modeIdx: Math.max(0, MODES.findIndex((x) => x.id === m)),
-        avoidSpoilers: spoilers,
-      }),
-    );
+    Promise.all([getMode(), getAvoidSpoilers()])
+      .then(([m, spoilers]) =>
+        setSettings({
+          modeIdx: Math.max(0, MODES.findIndex((x) => x.id === m)),
+          avoidSpoilers: spoilers,
+        }),
+      )
+      .catch(() => setSettings(DEFAULT_SETTINGS));
   }, []);
 
   // Fast path first: questions on top, settings and the API key below.
   return (
     <>
-      <AskSection settings={settings} />
-      <SettingsSection settings={settings} onChange={setSettings} />
+      <AskSection settings={settings ?? DEFAULT_SETTINGS} />
+      {settings && <SettingsSection settings={settings} onChange={setSettings} />}
       <KeySection />
     </>
   );
