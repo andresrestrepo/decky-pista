@@ -1,8 +1,11 @@
 import asyncio
+import base64
+import glob
 import json
 import os
 import socket
 import ssl
+import time
 import urllib.error
 import urllib.request
 
@@ -39,9 +42,26 @@ WEB_SEARCH_TOOL = {"type": "web_search_20260318", "name": "web_search", "max_use
 # The server-side search loop can pause a long turn (stop_reason "pause_turn"); we resume it.
 MAX_RESUMES = 3
 
+# Screenshots: the player takes one with Steam + R1, and we use the newest one if it is recent.
+SCREENSHOT_MAX_AGE_S = 10 * 60
+SCREENSHOT_GLOB = ".local/share/Steam/userdata/*/760/remote/*/screenshots/*"
+IMAGE_TYPES = {".jpg": "image/jpeg", ".jpeg": "image/jpeg", ".png": "image/png"}
+MAX_IMAGE_BYTES = 5 * 1024 * 1024  # per-image API limit
+
+# Steam language codes that are not plain language names.
+STEAM_LANGUAGES = {
+    "latam": "Latin American Spanish",
+    "spanish": "Spanish",
+    "brazilian": "Brazilian Portuguese",
+    "schinese": "Simplified Chinese",
+    "tchinese": "Traditional Chinese",
+    "koreana": "Korean",
+}
+
 SYSTEM_PROMPT = (
     "You help a player who is stuck in '{game}'. "
-    "Answer in the same language the player writes in, and keep it brief. "
+    "{language_rule}, and keep it brief. "
+    "{screenshot_rule}"
     "You can search the web. Search when the answer depends on specifics of this game "
     "(locations, items, bosses, quests, puzzles) that you are not sure about, and prefer "
     "the game's wikis and well-known guides. Don't search for things you already know well. "
@@ -61,6 +81,45 @@ STYLE_SPOILER_FREE = (
     "full solution, give one more hint and remind them they can turn off 'Avoid spoilers' to get it."
 )
 STYLE_DIRECT = "Give the direct solution as concrete numbered steps."
+
+SCREENSHOT_RULE = (
+    "The player attached a screenshot of what they see right now: use it to work out which "
+    "boss, area, item or situation they mean before answering. "
+)
+
+
+def steam_language_name(code: str) -> str:
+    code = (code or "").strip().lower()
+    return STEAM_LANGUAGES.get(code, code.capitalize())
+
+
+def find_latest_screenshot(home: str, max_age_s: int = SCREENSHOT_MAX_AGE_S):
+    """Newest Steam screenshot (any game) taken in the last max_age_s seconds.
+    Returns (path, age_seconds) or (None, None)."""
+    newest = None
+    for path in glob.glob(os.path.join(home, SCREENSHOT_GLOB)):
+        if os.path.splitext(path)[1].lower() not in IMAGE_TYPES:
+            continue  # also skips the thumbnails/ folder
+        try:
+            mtime = os.path.getmtime(path)
+        except OSError:
+            continue
+        if newest is None or mtime > newest[1]:
+            newest = (path, mtime)
+    if newest is None:
+        return None, None
+    age = time.time() - newest[1]
+    return (newest[0], int(age)) if age <= max_age_s else (None, None)
+
+
+def _image_block(path: str) -> dict:
+    size = os.path.getsize(path)
+    if size > MAX_IMAGE_BYTES:
+        raise ApiError(f"The screenshot is too large ({size // 1024} KB).")
+    with open(path, "rb") as f:
+        data = base64.standard_b64encode(f.read()).decode("ascii")
+    media_type = IMAGE_TYPES[os.path.splitext(path)[1].lower()]
+    return {"type": "image", "source": {"type": "base64", "media_type": media_type, "data": data}}
 
 
 class ApiError(Exception):
@@ -140,23 +199,46 @@ def _answer_text(content: list) -> str:
 
 
 def call_anthropic(
-    api_key: str, game: str, question: str, mode: str = DEFAULT_MODE, avoid_spoilers: bool = True
+    api_key: str,
+    game: str,
+    question: str,
+    mode: str = DEFAULT_MODE,
+    avoid_spoilers: bool = True,
+    image_path: str | None = None,
+    preset_language: str | None = None,
 ) -> dict:
     """Blocking HTTP call. Returns {"ok": bool, "text": str, "searches": int}.
+    image_path: screenshot to attach. preset_language: set when the question is one of the
+    app's English quick questions, so the answer comes back in the player's Steam language.
     Does not depend on `decky`, so scripts/test_api.py can exercise it directly."""
     if not api_key:
-        return {"ok": False, "text": "No API key saved. Add one first.", "searches": 0}
+        return {"ok": False, "text": "No API key saved. Add one in the API key section below.", "searches": 0}
     if not question.strip():
         return {"ok": False, "text": "Type a question.", "searches": 0}
 
     cfg = MODES.get(mode, MODES[DEFAULT_MODE])
-    messages = [{"role": "user", "content": question.strip()}]
+    content = [{"type": "text", "text": question.strip()}]
+    if image_path:
+        try:
+            content.insert(0, _image_block(image_path))  # image first, then the question
+        except (ApiError, OSError) as e:
+            return {"ok": False, "text": f"Could not read the screenshot: {e}", "searches": 0}
+    if preset_language:
+        language_rule = (
+            "The question is a quick preset the app wrote in English: answer in the player's "
+            f"Steam language, {steam_language_name(preset_language)}"
+        )
+    else:
+        language_rule = "Answer in the same language the player writes in"
+    messages = [{"role": "user", "content": content}]
     payload = {
         "model": cfg["model"],
         "max_tokens": cfg["max_tokens"],
         "output_config": {"effort": cfg["effort"]},
         "system": SYSTEM_PROMPT.format(
             game=game or "an unknown game",
+            language_rule=language_rule,
+            screenshot_rule=SCREENSHOT_RULE if image_path else "",
             style=STYLE_SPOILER_FREE if avoid_spoilers else STYLE_DIRECT,
         ),
         "tools": [WEB_SEARCH_TOOL],
@@ -274,15 +356,44 @@ class Plugin:
         decky.logger.info(f"Avoid spoilers set to {bool(value)}")
         return True
 
-    async def ask(
-        self, game: str, question: str, mode: str = DEFAULT_MODE, avoid_spoilers: bool = True
-    ) -> dict:
+    async def get_use_screenshot(self) -> bool:
+        return bool(self._load().get("use_screenshot", True))
+
+    async def set_use_screenshot(self, value: bool) -> bool:
+        cfg = self._load()
+        cfg["use_screenshot"] = bool(value)
+        self._save(cfg)
+        decky.logger.info(f"Use screenshot set to {bool(value)}")
+        return True
+
+    async def screenshot_status(self) -> dict:
+        """Whether a recent Steam screenshot (Steam + R1) is available to attach."""
+        path, age = await asyncio.to_thread(find_latest_screenshot, decky.DECKY_USER_HOME)
+        return {"found": path is not None, "age_s": age or 0}
+
+    async def ask(self, game: str, question: str, options: dict) -> dict:
+        """options: mode, avoid_spoilers, use_screenshot, preset (bool), language (Steam code)."""
+        options = options or {}
+        mode = options.get("mode", DEFAULT_MODE)
+        avoid_spoilers = bool(options.get("avoid_spoilers", True))
+        image_path = None
+        if options.get("use_screenshot"):
+            image_path, _ = await asyncio.to_thread(find_latest_screenshot, decky.DECKY_USER_HOME)
+        preset_language = (options.get("language") or "english") if options.get("preset") else None
         decky.logger.info(
-            f"Question about '{game}' in {mode} mode, avoid_spoilers={avoid_spoilers} "
+            f"Question about '{game}' in {mode} mode, avoid_spoilers={avoid_spoilers}, "
+            f"screenshot={image_path is not None}, preset={preset_language is not None} "
             f"({len(question or '')} chars)"
         )
         result = await asyncio.to_thread(
-            call_anthropic, self._key(), game or "", question or "", mode, bool(avoid_spoilers)
+            call_anthropic,
+            self._key(),
+            game or "",
+            question or "",
+            mode,
+            avoid_spoilers,
+            image_path,
+            preset_language,
         )
         if result["ok"]:
             decky.logger.info(f"Answer received ({result['searches']} web searches)")
