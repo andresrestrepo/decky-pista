@@ -2,7 +2,7 @@
 """Runs the backend's HTTP call (main.call_anthropic) outside Decky.
 
 Usage:
-    ANTHROPIC_API_KEY=sk-ant-... python3 scripts/test_api.py ["Game"] ["Question"] [--mode speedrun|strategist]
+    ANTHROPIC_API_KEY=sk-ant-... python3 scripts/test_api.py ["Game"] ["Question"] [--mode speedrun|strategist] [--no-avoid-spoilers]
 """
 import argparse
 import logging
@@ -24,11 +24,13 @@ parser = argparse.ArgumentParser()
 parser.add_argument("game", nargs="?", default="Hollow Knight")
 parser.add_argument("question", nargs="?", default="How do I get the double jump?")
 parser.add_argument("--mode", choices=list(main.MODES), default=main.DEFAULT_MODE)
+parser.add_argument("--avoid-spoilers", action=argparse.BooleanOptionalAction, default=True)
 args = parser.parse_args()
 key = os.environ.get("ANTHROPIC_API_KEY", "")
 
-print(f"Mode: {args.mode} ({main.MODES[args.mode]['model']}) | Game: {args.game}")
+print(f"Mode: {args.mode} ({main.MODES[args.mode]['model']}) | Avoid spoilers: {args.avoid_spoilers}")
+print(f"Game: {args.game}")
 print(f"Question: {args.question}\n")
-result = main.call_anthropic(key, args.game, args.question, args.mode)
-print(("OK" if result["ok"] else "ERROR") + ":\n" + result["text"])
+result = main.call_anthropic(key, args.game, args.question, args.mode, args.avoid_spoilers)
+print(("OK" if result["ok"] else "ERROR") + f" ({result['searches']} web searches):\n" + result["text"])
 sys.exit(0 if result["ok"] else 1)

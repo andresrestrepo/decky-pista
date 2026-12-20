@@ -6,6 +6,7 @@ import {
   Router,
   SliderField,
   TextField,
+  ToggleField,
   staticClasses,
 } from "@decky/ui";
 import { callable, definePlugin } from "@decky/api";
@@ -17,9 +18,14 @@ type AskResult = { ok: boolean; text: string };
 const hasKey = callable<[], boolean>("has_key");
 const setKey = callable<[key: string], boolean>("set_key");
 const keyHint = callable<[], string>("key_hint");
-const ask = callable<[game: string, question: string, mode: Mode], AskResult>("ask");
+const ask = callable<
+  [game: string, question: string, mode: Mode, avoidSpoilers: boolean],
+  AskResult
+>("ask");
 const getMode = callable<[], Mode>("get_mode");
 const setModeBackend = callable<[mode: Mode], boolean>("set_mode");
+const getAvoidSpoilers = callable<[], boolean>("get_avoid_spoilers");
+const setAvoidSpoilersBackend = callable<[value: boolean], boolean>("set_avoid_spoilers");
 
 // Order matters: the slider index maps to this list (easy -> hard, like a difficulty pick).
 const MODES = [
@@ -119,12 +125,14 @@ function AskSection() {
   const [answer, setAnswer] = useState<AskResult | null>(null);
   const [modeIdx, setModeIdx] = useState(0);
   const mode = MODES[modeIdx];
+  const [avoidSpoilers, setAvoidSpoilers] = useState(true);
 
   // The component mounts when the panel opens: refresh the game in case it changed,
-  // and restore the last mode the player picked.
+  // and restore the last mode and spoiler setting the player picked.
   useEffect(() => {
     setGame(currentGame());
     getMode().then((m) => setModeIdx(Math.max(0, MODES.findIndex((x) => x.id === m))));
+    getAvoidSpoilers().then(setAvoidSpoilers);
   }, []);
 
   const onModeChange = (i: number) => {
@@ -138,7 +146,7 @@ function AskSection() {
     setLoading(true);
     setAnswer(null);
     try {
-      setAnswer(await ask(g, question, mode.id));
+      setAnswer(await ask(g, question, mode.id, avoidSpoilers));
     } catch (e) {
       setAnswer({ ok: false, text: `Error calling the backend: ${e}` });
     } finally {
@@ -170,6 +178,18 @@ function AskSection() {
           notchTicksVisible
           disabled={loading}
           onChange={onModeChange}
+        />
+      </PanelSectionRow>
+      <PanelSectionRow>
+        <ToggleField
+          label="Avoid spoilers"
+          description={avoidSpoilers ? "Hints that guide you, no full solution" : "Straight to the solution"}
+          checked={avoidSpoilers}
+          disabled={loading}
+          onChange={(v) => {
+            setAvoidSpoilers(v);
+            setAvoidSpoilersBackend(v);
+          }}
         />
       </PanelSectionRow>
       <PanelSectionRow>
